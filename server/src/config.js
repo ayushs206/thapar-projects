@@ -50,6 +50,8 @@ export function loadConfig(overrides = {}) {
     trustProxy: String(overrides.TRUST_PROXY ?? process.env.TRUST_PROXY ?? 'true').toLowerCase() === 'true',
     logFilePath: resolvedLogPath,
     adminKey: (overrides.ADMIN_KEY ?? process.env.ADMIN_KEY ?? '').trim(),
+    jwtSecret: (overrides.JWT_SECRET ?? process.env.JWT_SECRET ?? '').trim(),
+    jwtTtlSeconds: Number(overrides.JWT_TTL_SECONDS ?? process.env.JWT_TTL_SECONDS ?? 3600),
     useMockUpstream: String(overrides.USE_MOCK_UPSTREAM ?? process.env.USE_MOCK_UPSTREAM ?? 'false').toLowerCase() === 'true',
   };
 }

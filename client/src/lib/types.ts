@@ -50,3 +50,10 @@ export interface HealthResponse {
   upstreamConfigured: boolean;
   timestamp: string;
 }
+
+export interface AdminLoginResponse {
+  tokenType: "Bearer";
+  token: string;
+  expiresIn: number;
+  expiresAt: string;
+}

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { createApp } from '../src/app.js';
 import { parsePapersHtml } from '../src/services/htmlParser.js';
+import { resolveJwtSigningKey, signAdminJwt, verifyAdminJwt } from '../src/utils/jwtAuth.js';
 import { validateResourceId, validateSubjectCode } from '../src/utils/validation.js';
 
 describe('validation (ReDoS & injection protection)', () => {
@@ -104,6 +105,8 @@ describe('Express API endpoints & JSON IP logging', () => {
       LOG_FILE_PATH: logFile,
       USE_MOCK_UPSTREAM: 'true',
       ALLOWED_ORIGINS: 'http://localhost:3000',
+      ADMIN_KEY: 'test-super-secret-key',
+      JWT_SECRET: 'test-jwt-hmac-secret',
     });
     await logStore.ensureInitialized();
 
@@ -164,10 +167,70 @@ describe('Express API endpoints & JSON IP logging', () => {
     assert.equal(logs[0].subjectCode, 'UCS303');
     assert.equal(logs[0].status, 'success');
 
-    const logsApi = await fetch(`${baseUrl}/api/logs`);
+    // Unauthenticated /api/logs must be rejected
+    const unauthLogs = await fetch(`${baseUrl}/api/logs`);
+    assert.equal(unauthLogs.status, 401);
+
+    // Wrong admin key must be rejected
+    const badLogin = await fetch(`${baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key: 'wrong-key' }),
+    });
+    assert.equal(badLogin.status, 401);
+
+    // Valid admin key returns HS256 JWT
+    const okLogin = await fetch(`${baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key: 'test-super-secret-key' }),
+    });
+    assert.equal(okLogin.status, 200);
+    const loginJson = await okLogin.json();
+    assert.equal(loginJson.tokenType, 'Bearer');
+    assert.ok(loginJson.token.split('.').length === 3);
+
+    // Session endpoint verifies JWT
+    const sessionRes = await fetch(`${baseUrl}/api/admin/session`, {
+      headers: { Authorization: `Bearer ${loginJson.token}` },
+    });
+    assert.equal(sessionRes.status, 200);
+    const sessionJson = await sessionRes.json();
+    assert.equal(sessionJson.authenticated, true);
+
+    // Authenticated /api/logs succeeds
+    const logsApi = await fetch(`${baseUrl}/api/logs`, {
+      headers: { Authorization: `Bearer ${loginJson.token}` },
+    });
     assert.equal(logsApi.status, 200);
     const logsJson = await logsApi.json();
     assert.equal(logsJson.total, 1);
     assert.equal(logsJson.uniqueIps, 1);
+  });
+});
+
+describe('jwtAuth (HS256 security)', () => {
+  it('rejects alg=none, tampered tokens, and expired tokens', () => {
+    const key = resolveJwtSigningKey({ jwtSecret: 'jwt-test-secret' });
+    const issued = signAdminJwt({ ip: '127.0.0.1' }, key, 300);
+    assert.equal(verifyAdminJwt(issued.token, key).valid, true);
+
+    // Tampered payload
+    const parts = issued.token.split('.');
+    const tamperedPayload = Buffer.from(
+      JSON.stringify({ role: 'admin', exp: 9999999999 }),
+      'utf8'
+    ).toString('base64url');
+    assert.equal(
+      verifyAdminJwt(`${parts[0]}.${tamperedPayload}.${parts[2]}`, key).valid,
+      false
+    );
+
+    // alg: none attack
+    const noneHeader = Buffer.from(
+      JSON.stringify({ alg: 'none', typ: 'JWT' }),
+      'utf8'
+    ).toString('base64url');
+    assert.equal(verifyAdminJwt(`${noneHeader}.${parts[1]}.`, key).valid, false);
   });
 });

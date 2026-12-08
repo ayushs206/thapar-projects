@@ -6,6 +6,12 @@ import { loadConfig } from './config.js';
 import { JsonLogStore } from './services/logStore.js';
 import { createUpstreamClient } from './services/upstreamClient.js';
 import {
+  constantTimeEqual,
+  resolveJwtSigningKey,
+  signAdminJwt,
+  verifyAdminJwt,
+} from './utils/jwtAuth.js';
+import {
   extractClientIp,
   sanitizeFilename,
   validateResourceId,
@@ -21,6 +27,7 @@ export function createApp(configOverrides = {}, deps = {}) {
   const config = loadConfig(configOverrides);
   const logStore = deps.logStore ?? new JsonLogStore(config.logFilePath);
   const upstreamClient = deps.upstreamClient ?? createUpstreamClient(config);
+  const jwtSigningKey = resolveJwtSigningKey(config);
 
   const app = express();
 
@@ -47,6 +54,7 @@ export function createApp(configOverrides = {}, deps = {}) {
         return callback(new Error(`Origin ${origin} not allowed by CORS`));
       },
       methods: ['GET', 'POST', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization'],
       exposedHeaders: ['Content-Disposition'],
     })
   );
@@ -177,19 +185,107 @@ export function createApp(configOverrides = {}, deps = {}) {
     }
   });
 
+  const adminLoginLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => extractClientIp(req),
+    message: { error: 'Too many login attempts. Please wait 15 minutes and try again.' },
+  });
+
+  /**
+   * Middleware verifying `Authorization: Bearer <jwt>` for admin endpoints.
+   */
+  function requireAdminJwt(req, res, next) {
+    if (!config.adminKey) {
+      return res.status(503).json({
+        error: 'Admin login is not configured on the server (missing ADMIN_KEY).',
+        code: 'ADMIN_AUTH_UNCONFIGURED',
+      });
+    }
+
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({
+        error: 'Authentication required. Please sign in with your admin key.',
+        code: 'AUTH_REQUIRED',
+      });
+    }
+
+    const token = authHeader.slice(7).trim();
+    const verification = verifyAdminJwt(token, jwtSigningKey);
+    if (!verification.valid) {
+      return res.status(401).json({
+        error: verification.error,
+        code: 'INVALID_OR_EXPIRED_TOKEN',
+      });
+    }
+
+    req.adminSession = verification.payload;
+    return next();
+  }
+
+  /**
+   * POST /api/admin/login
+   * Exchanges a valid ADMIN_KEY for a signed HS256 JWT token.
+   */
+  app.post('/api/admin/login', adminLoginLimiter, (req, res) => {
+    if (!config.adminKey) {
+      return res.status(503).json({
+        error: 'Admin login is not configured on the server (missing ADMIN_KEY).',
+        code: 'ADMIN_AUTH_UNCONFIGURED',
+      });
+    }
+
+    const rawKey = req.body?.key ?? req.body?.adminKey;
+    if (typeof rawKey !== 'string' || !rawKey.trim() || rawKey.length > 256) {
+      return res.status(400).json({
+        error: 'Admin key is required.',
+        code: 'INVALID_KEY_INPUT',
+      });
+    }
+
+    if (!constantTimeEqual(rawKey.trim(), config.adminKey)) {
+      return res.status(401).json({
+        error: 'Invalid admin key.',
+        code: 'INVALID_ADMIN_KEY',
+      });
+    }
+
+    const session = signAdminJwt(
+      { ip: extractClientIp(req) },
+      jwtSigningKey,
+      config.jwtTtlSeconds
+    );
+
+    return res.json({
+      tokenType: 'Bearer',
+      token: session.token,
+      expiresIn: session.expiresIn,
+      expiresAt: session.expiresAt,
+    });
+  });
+
+  /**
+   * GET /api/admin/session
+   * Validates the active admin JWT and returns expiry metadata.
+   */
+  app.get('/api/admin/session', requireAdminJwt, (req, res) => {
+    const expSec = Number(req.adminSession?.exp ?? 0);
+    return res.json({
+      authenticated: true,
+      role: 'admin',
+      expiresAt: expSec ? new Date(expSec * 1000).toISOString() : null,
+    });
+  });
+
   /**
    * GET /api/logs
    * Returns recorded download audit logs (IP + resource downloaded) from local JSON storage.
    */
-  app.get('/api/logs', async (req, res, next) => {
+  app.get('/api/logs', requireAdminJwt, async (req, res, next) => {
     try {
-      if (config.adminKey) {
-        const provided = String(req.headers['x-admin-key'] ?? req.query.key ?? '');
-        if (provided !== config.adminKey) {
-          return res.status(401).json({ error: 'Unauthorized: invalid admin key.' });
-        }
-      }
-
       const data = await logStore.query({
         limit: req.query.limit,
         offset: req.query.offset,
