@@ -1,0 +1,42 @@
+@import "tailwindcss";
+
+:root {
+  --background: #ffffff;
+  --foreground: #1a1c1c;
+  --surface: #f9f9f9;
+  --surface-low: #f4f3f3;
+  --surface-container: #eeeeee;
+  --surface-high: #e8e8e8;
+  --primary: #8f0020;
+  --primary-container: #bc002d;
+  --on-primary: #ffffff;
+  --on-surface: #1a1c1c;
+  --on-surface-variant: #5c403f;
+  --outline-variant: #e4bdbc;
+  --faint: #5f5e5e;
+  --success: #1f6b3e;
+  --success-container: #d5f0df;
+  --warning: #8a5a00;
+  --warning-container: #ffeccc;
+  --error: #ba1a1a;
+  --error-container: #ffdad6;
+  --on-error-container: #93000a;
+}
+
+@theme inline {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-hanken), var(--font-inter), sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, monospace;
+  --color-primary: var(--primary);
+  --color-primary-container: var(--primary-container);
+  --color-surface: var(--surface);
+  --color-on-surface: var(--on-surface);
+  --color-on-surface-variant: var(--on-surface-variant);
+  --color-outline-variant: var(--outline-variant);
+}
+
+html,
+body {
+  min-height: 100%;
+  color: var(--on-surface);
+}
